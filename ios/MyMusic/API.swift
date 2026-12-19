@@ -8,15 +8,47 @@ struct Connection {
     let url: URL
     let token: String
     let pin: String
-    static let current: Connection? = {
+    private static let keychainItem: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "com.briankasper.undertone.pairing",
+        kSecAttrAccount as String: "music-server"
+    ]
+    private static let bundled: Connection? = {
         guard let file = Bundle.main.url(forResource: "Connection", withExtension: "plist"),
-              let data = try? Data(contentsOf: file),
-              let p = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String:String],
-              let raw = p["ServerURL"], let url = URL(string: raw), url.scheme == "https",
-              let token = p["ServerToken"], token.count >= 32,
-              let pin = p["CertificateSHA256"], pin.count == 64 else { return nil }
-        return Connection(url: url, token: token, pin: pin)
+              let data = try? Data(contentsOf: file) else { return nil }
+        return parse(data)
     }()
+    static var current: Connection? {
+        if let bundled { return bundled }
+        var query = keychainItem
+        query[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return parse(data)
+    }
+    private static func parse(_ data: Data) -> Connection? {
+        guard let p = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String:String],
+              let raw = p["ServerURL"], let url = URL(string: raw),
+              url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+              let token = p["ServerToken"], token.count >= 32,
+              token.rangeOfCharacter(from: .controlCharacters) == nil,
+              let pin = p["CertificateSHA256"], pin.utf8.count == 64, pin.allSatisfy({ $0.isHexDigit }) else { return nil }
+        return Connection(url: url, token: token, pin: pin.lowercased())
+    }
+    static func importPairing(from file: URL) throws {
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: 16_385), data.count <= 16_384,
+              parse(data) != nil else { throw CocoaError(.fileReadCorruptFile) }
+        var item = keychainItem
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+    }
     func credential(_ challenge: URLAuthenticationChallenge) -> URLCredential? {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               challenge.protectionSpace.host == url.host,

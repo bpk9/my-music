@@ -1,0 +1,51 @@
+name: Internal TestFlight
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    runs-on: macos-26
+    timeout-minutes: 45
+    environment: testflight
+    env:
+      SCHEME: MyMusic
+      BUNDLE_ID: com.briankasper.undertone
+      APP_ID: '6849595007'
+      GROUP_ID: 3983de81-d340-4ea7-b0f1-e02588859d86
+      TEAM_ID: J7QWTMLU2E
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Archive without personal configuration
+        run: |
+          set -euo pipefail
+          test ! -e ios/MyMusic/Connection.plist
+          test ! -e ios/Config/Local.xcconfig
+          build="$((GITHUB_RUN_NUMBER + 2)).$GITHUB_RUN_ATTEMPT"
+          echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
+          xcodebuild -quiet -project "ios/$SCHEME.xcodeproj" -scheme "$SCHEME" \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" DEVELOPMENT_TEAM="$TEAM_ID" \
+            UNDERTONE_BUNDLE_ID="$BUNDLE_ID" CURRENT_PROJECT_VERSION="$build" \
+            CODE_SIGNING_ALLOWED=NO archive
+          app="$RUNNER_TEMP/App.xcarchive/Products/Applications/$SCHEME.app"
+          test ! -e "$app/Connection.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$BUNDLE_ID"
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build"
+      - name: Sign, upload and verify internal distribution
+        env:
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: bash scripts/testflight.sh

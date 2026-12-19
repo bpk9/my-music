@@ -111,6 +111,9 @@ struct RootView: View {
 struct LibraryView: View {
     @EnvironmentObject var playlists: PlaylistStore
     @EnvironmentObject var library: MusicLibrary
+    @State private var needsPairing = Connection.current == nil
+    @State private var importingPairing = false
+    @State private var pairingFailure = false
     @State private var filter = "Albums"
     @AppStorage("sort.albums") private var albumSort = MusicSort.artistAZ.rawValue
     @AppStorage("sort.tracks") private var trackSort = MusicSort.titleAZ.rawValue
@@ -139,6 +142,10 @@ struct LibraryView: View {
                         Image(systemName:"arrow.clockwise").font(.system(size:18)).frame(width:42,height:42).background(Theme.surface,in:Circle())
                     }.accessibilityLabel("Refresh library").disabled(library.refreshing)
                 }.padding(.top,12)
+                if needsPairing {
+                    Button("Import server pairing file", systemImage: "doc.badge.plus") { importingPairing = true }
+                        .buttonStyle(.borderedProminent)
+                }
                 if !library.tracks.isEmpty {
                     HStack(spacing:14) {
                         Image(systemName:"waveform.path").font(.system(size:30,weight:.light)).foregroundStyle(Theme.mint)
@@ -186,6 +193,22 @@ struct LibraryView: View {
                 }
             }.padding(.horizontal,22).padding(.bottom,30)
         }.background(Theme.background).toolbar(.hidden,for:.navigationBar).refreshable { await library.sync() }
+        .fileImporter(isPresented: $importingPairing, allowedContentTypes: [.propertyList]) { result in
+            do {
+                try Connection.importPairing(from: result.get())
+                needsPairing = false
+                Task { await library.sync() }
+            } catch {
+                if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
+                    pairingFailure = true
+                }
+            }
+        }
+        .alert("Couldn’t import the pairing file", isPresented: $pairingFailure) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Choose the Connection.plist from your MyMusic server setup.")
+        }
     }
 }
 struct AlbumCard: View {
